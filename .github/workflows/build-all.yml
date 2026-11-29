@@ -1,0 +1,127 @@
+name: Build BroBeam Android APK and iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Release Signing Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore android/app/release.keystore \
+            -alias brobeam \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass brobeampassword -keypass brobeampassword \
+            -dname "CN=BroBeam, OU=Chaos, O=BroBeam, L=City, S=State, C=US"
+
+      - name: Compile Signed Release APK
+        working-directory: android
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../BroBeam.apk
+          ls -lh ../BroBeam.apk
+
+      - name: Upload BroBeam.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BroBeam-APK
+          path: BroBeam.apk
+          if-no-files-found: error
+
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen is Installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode Project & Compile iOS App + WidgetKit Extension
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild \
+            -project BroBeam.xcodeproj \
+            -scheme BroBeam \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            clean build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/BroBeam.app"
+          WIDGET_PATH="$APP_PATH/PlugIns/BroBeamWidgetExtension.appex"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: BroBeam.app missing!"
+            exit 1
+          fi
+          if [ ! -d "$WIDGET_PATH" ]; then
+            echo "ERROR: BroBeamWidgetExtension.appex missing from PlugIns!"
+            exit 1
+          fi
+
+          rm -rf Payload ../BroBeam.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload ../BroBeam.ipa
+          ls -lh ../BroBeam.ipa
+
+      - name: Upload BroBeam.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BroBeam-IPA
+          path: BroBeam.ipa
+          if-no-files-found: error
+
+  publish-release:
+    needs: [ build-android, build-ios ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Publish Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh BroBeam.apk BroBeam.ipa
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest BroBeam.apk BroBeam.ipa --clobber
+          else
+            gh release create latest BroBeam.apk BroBeam.ipa \
+              --title "BroBeam v1.0 (Android APK + iPhone Widget IPA)" \
+              --notes "Download **BroBeam.apk** on Android and sideload **BroBeam.ipa** via Sideloadly on iPhone. Pre-linked to Squad Code **DAWG7749**!"
+          fi

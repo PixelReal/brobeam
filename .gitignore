@@ -1,0 +1,12 @@
+dist/
+build/
+ios/build/
+ios/Payload/
+ios/*.xcodeproj/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release.keystore
+*.apk
+*.ipa
+.DS_Store
